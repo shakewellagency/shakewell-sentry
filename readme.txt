@@ -4,7 +4,7 @@ Tags: sentry, error reporting, errors, monitoring, debugging
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.2.0
+Stable tag: 0.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -16,8 +16,9 @@ Starts Sentry's official PHP SDK (`sentry/sentry`) from constants or environment
 
 * Off unless a DSN is set.
 * Starts as soon as the plugin file loads, so fatal errors while other plugins load are reported. For errors before regular plugins load, use the optional mu-plugin loader below.
-* Sends no personal data by default: no cookies, Authorization headers, request bodies, user email, name or IP address. Values of keys that look like secrets (password, token, key, secret, auth, session, nonce and similar) are replaced with `[Filtered]`, and query strings are reduced to parameter names.
-* Tags every event with the WordPress version, the PHP version and whether the site is a multisite.
+* Sends no personal data by default: no cookies, Authorization headers, request bodies, function arguments, local variables, user email, name or IP address. Values of keys that look like secrets (password, token, key, secret, auth, session, nonce and similar) are replaced with `[Filtered]`, and query strings are reduced to parameter names.
+* Tags every event with the WordPress version, the PHP version, the plugin version and whether the site is a multisite.
+* Turns PHP's `zend.exception_ignore_args` on while it runs, so stack traces everywhere on the site (not only in Sentry) leave out function arguments.
 * PHP only. It does not add Sentry to the browser.
 * No settings page. Configuration lives in `wp-config.php` or the environment, where secrets belong.
 
@@ -31,7 +32,7 @@ The release zip bundles the Sentry PHP SDK and the libraries it needs, all under
 
 This plugin sends error events to Sentry, either the hosted service at sentry.io or a self-hosted Sentry, whichever your DSN points to. It sends nothing anywhere else and sends nothing until you set a DSN.
 
-* What is sent: an event for each PHP error or exception that reaches the SDK: the message, the stack trace, the PHP and WordPress version, the environment and release names you set, the request URL without its query values, the request method and non-secret request headers. Cookies, Authorization headers, request bodies and user details are removed before sending.
+* What is sent: an event for each PHP error or exception that reaches the SDK: the message, the stack trace, the PHP and WordPress version, the environment and release names you set, the request URL and Referer without their query values, the request method and non-secret request headers. Cookies, Authorization headers, request bodies and user details are removed before sending.
 * When: at the moment an error or exception happens (and, for fatal errors, at shutdown).
 * Sentry terms of service: https://sentry.io/terms/
 * Sentry privacy policy: https://sentry.io/privacy/
@@ -94,6 +95,12 @@ No.
 Please do not open a public issue. Follow SECURITY.md in the plugin's repository.
 
 == Changelog ==
+
+= 0.2.1 =
+* Security: function arguments and local variables are no longer sent in stack frames (they could contain passwords).
+* Secret-looking keys are now also redacted inside event contexts.
+* The Referer header no longer carries its query string or fragment.
+* Events now carry a plugin_version tag.
 
 = 0.2.0 =
 * New option SHAKEWELL_SENTRY_SKIP_PLUGIN_NOTICES: drops warnings, notices and deprecations raised in third-party plugin code. Off by default.

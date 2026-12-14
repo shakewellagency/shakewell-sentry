@@ -36,9 +36,9 @@ final class Plugin {
 	/**
 	 * Keys whose values are replaced with [Filtered] wherever they appear in an event.
 	 */
-	private const SECRET_KEY = '/pass|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth|credential|cookie|session|nonce|signature|bearer|csrf|otp/i';
+	private const SECRET_KEY = '/pass|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth|credential|cookie|session|nonce|signature|bearer|csrf|otp|e-?mail|phone|user(name|_login)/i';
 
-	private const SECRET_HEADERS = array( 'cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'x-api-key', 'x-auth-token', 'x-wp-nonce', 'x-csrf-token' );
+	private const SECRET_HEADERS = array( 'cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'x-api-key', 'x-auth-token', 'x-wp-nonce', 'x-csrf-token', 'x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'x-client-ip', 'x-cluster-client-ip', 'fastly-client-ip', 'forwarded' );
 
 	/**
 	 * Returns one setting: constants first (Shakewell names, then wp-sentry names), then environment variables in the same order.
@@ -87,6 +87,7 @@ final class Plugin {
 			'environment'           => self::setting( 'environment' ),
 			'release'               => self::setting( 'release' ),
 			'send_default_pii'      => false,
+			'enable_metrics'        => false,
 			'max_request_body_size' => 'none',
 			'before_send'           => array( self::class, 'before_send' ),
 		);
@@ -101,6 +102,9 @@ final class Plugin {
 		 */
 		$options = apply_filters( 'shakewell_sentry_options', array_filter( $options, static fn( $v ) => null !== $v ) );
 
+		// The SDK has no option to stop collecting function arguments, PHP does. before_send also clears them, so this holds with any php.ini.
+		ini_set( 'zend.exception_ignore_args', '1' ); // phpcs:ignore WordPress.PHP.IniSet.Risky -- keeps passwords out of stack traces.
+
 		$builder = ClientBuilder::create( $options );
 		if ( $transport ) {
 			$builder->setTransport( $transport );
@@ -113,6 +117,7 @@ final class Plugin {
 			'wordpress_version' => (string) ( $wp_version ?? 'unknown' ),
 			'php_version'       => PHP_VERSION,
 			'multisite'         => function_exists( 'is_multisite' ) && is_multisite() ? 'yes' : 'no',
+			'plugin_version'    => VERSION,
 		);
 		$hub->configureScope( static fn( Scope $scope ) => $scope->setTags( $tags ) );
 		return true;
@@ -156,8 +161,28 @@ final class Plugin {
 		if ( ! empty( $request['url'] ) && is_string( $request['url'] ) ) {
 			$request['url'] = strtok( $request['url'], '?#' );
 		}
+		foreach ( (array) ( $request['headers'] ?? array() ) as $name => $value ) {
+			// A Referer is a URL from another page and may carry tokens or emails in its query string.
+			if ( 'referer' === strtolower( (string) $name ) ) {
+				$request['headers'][ $name ] = is_array( $value ) ? array_map( array( self::class, 'strip_query' ), $value ) : self::strip_query( $value );
+			}
+		}
 		$event->setRequest( self::redact( $request ) );
 		$event->setExtra( self::redact( $event->getExtra() ) );
+		foreach ( $event->getContexts() as $name => $data ) {
+			// Redact the content, not the context's own name: setContext() needs an array.
+			$event->setContext( (string) $name, self::redact( $data ) );
+		}
+		// Function arguments and local variables never leave the site, whatever zend.exception_ignore_args says.
+		$stacktraces = array( $event->getStacktrace() );
+		foreach ( $event->getExceptions() as $exception ) {
+			$stacktraces[] = $exception->getStacktrace();
+		}
+		foreach ( array_filter( $stacktraces ) as $stacktrace ) {
+			foreach ( $stacktrace->getFrames() as $frame ) {
+				$frame->setVars( array() );
+			}
+		}
 		$crumbs = array();
 		foreach ( $event->getBreadcrumbs() as $crumb ) {
 			foreach ( self::redact( $crumb->getMetadata() ) as $name => $value ) {
@@ -229,6 +254,15 @@ final class Plugin {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Cuts the query string and fragment off a URL.
+	 *
+	 * @param mixed $url A header value.
+	 */
+	private static function strip_query( $url ) {
+		return is_string( $url ) ? (string) preg_replace( '/[?#].*/s', '', $url ) : $url;
 	}
 
 	/**
