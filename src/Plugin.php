@@ -101,6 +101,9 @@ final class Plugin {
 		 */
 		$options = apply_filters( 'shakewell_sentry_options', array_filter( $options, static fn( $v ) => null !== $v ) );
 
+		// The SDK has no option to stop collecting function arguments, PHP does. before_send also clears them, so this holds with any php.ini.
+		ini_set( 'zend.exception_ignore_args', '1' ); // phpcs:ignore WordPress.PHP.IniSet.Risky -- keeps passwords out of stack traces.
+
 		$builder = ClientBuilder::create( $options );
 		if ( $transport ) {
 			$builder->setTransport( $transport );
@@ -113,6 +116,7 @@ final class Plugin {
 			'wordpress_version' => (string) ( $wp_version ?? 'unknown' ),
 			'php_version'       => PHP_VERSION,
 			'multisite'         => function_exists( 'is_multisite' ) && is_multisite() ? 'yes' : 'no',
+			'plugin_version'    => VERSION,
 		);
 		$hub->configureScope( static fn( Scope $scope ) => $scope->setTags( $tags ) );
 		return true;
@@ -156,8 +160,27 @@ final class Plugin {
 		if ( ! empty( $request['url'] ) && is_string( $request['url'] ) ) {
 			$request['url'] = strtok( $request['url'], '?#' );
 		}
+		foreach ( (array) ( $request['headers'] ?? array() ) as $name => $value ) {
+			// A Referer is a URL from another page and may carry tokens or emails in its query string.
+			if ( 'referer' === strtolower( (string) $name ) ) {
+				$request['headers'][ $name ] = is_array( $value ) ? array_map( array( self::class, 'strip_query' ), $value ) : self::strip_query( $value );
+			}
+		}
 		$event->setRequest( self::redact( $request ) );
 		$event->setExtra( self::redact( $event->getExtra() ) );
+		foreach ( self::redact( $event->getContexts() ) as $name => $data ) {
+			$event->setContext( (string) $name, $data );
+		}
+		// Function arguments and local variables never leave the site, whatever zend.exception_ignore_args says.
+		$stacktraces = array( $event->getStacktrace() );
+		foreach ( $event->getExceptions() as $exception ) {
+			$stacktraces[] = $exception->getStacktrace();
+		}
+		foreach ( array_filter( $stacktraces ) as $stacktrace ) {
+			foreach ( $stacktrace->getFrames() as $frame ) {
+				$frame->setVars( array() );
+			}
+		}
 		$crumbs = array();
 		foreach ( $event->getBreadcrumbs() as $crumb ) {
 			foreach ( self::redact( $crumb->getMetadata() ) as $name => $value ) {
@@ -229,6 +252,15 @@ final class Plugin {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Cuts the query string and fragment off a URL.
+	 *
+	 * @param mixed $url A header value.
+	 */
+	private static function strip_query( $url ) {
+		return is_string( $url ) ? (string) preg_replace( '/[?#].*/s', '', $url ) : $url;
 	}
 
 	/**

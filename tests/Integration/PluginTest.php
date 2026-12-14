@@ -44,6 +44,10 @@ final class PluginTest extends WP_UnitTestCase {
 
 	private const VARS = array( 'SHAKEWELL_SENTRY_DSN', 'SHAKEWELL_SENTRY_ENVIRONMENT', 'SHAKEWELL_SENTRY_RELEASE', 'SHAKEWELL_SENTRY_SAMPLE_RATE', 'SHAKEWELL_SENTRY_SKIP_PLUGIN_NOTICES', 'WP_SENTRY_PHP_DSN', 'WP_SENTRY_ENV', 'WP_SENTRY_VERSION' );
 
+	// Built from parts so the literals never sit in the source lines the SDK attaches to a frame.
+	private const USERNAME = 'frame-user@' . 'example.test';
+	private const PASSWORD = 'frame' . '-secret-' . 'value';
+
 	private FakeTransport $transport;
 
 	public function set_up(): void {
@@ -133,6 +137,7 @@ final class PluginTest extends WP_UnitTestCase {
 			$this->assertSame( $GLOBALS['wp_version'], $tags['wordpress_version'] );
 			$this->assertSame( PHP_VERSION, $tags['php_version'] );
 			$this->assertSame( 'no', $tags['multisite'] );
+			$this->assertSame( \Shakewell\Sentry\VERSION, $tags['plugin_version'] );
 		}
 		$this->assertSame( 'boom', $this->transport->events[0]->getExceptions()[0]->getValue() );
 		$this->assertSame( 'warned', $this->transport->events[1]->getExceptions()[0]->getValue() );
@@ -172,6 +177,94 @@ final class PluginTest extends WP_UnitTestCase {
 		$this->assertSame( '[Filtered]', $out->getExtra()['form']['nested']['api_key'] );
 		$this->assertSame( 'fine', $out->getExtra()['form']['nested']['ok'] );
 		$this->assertNull( $out->getUser() );
+	}
+
+	/**
+	 * The whole event as JSON, the way the SDK serialises it for sending.
+	 */
+	private function event_json( Event $event ): string {
+		// serialize() already returns JSON.
+		return ( new PayloadSerializer( new Options() ) )->serialize( $event );
+	}
+
+	private function log_in( string $username, string $password ): void {
+		throw new \RuntimeException( 'login failed' );
+	}
+
+	private function log_in_wrapped( array $credentials ): void {
+		try {
+			$this->log_in( $credentials['username'], $credentials['password'] );
+		} catch ( \RuntimeException $e ) {
+			throw new \LogicException( 'wrapped', 0, $e );
+		}
+	}
+
+	public function test_function_arguments_never_leave_the_site(): void {
+		$this->start();
+		// Collect arguments as a php.ini with zend.exception_ignore_args=Off would; init() turns it on.
+		ini_set( 'zend.exception_ignore_args', '0' ); // phpcs:ignore WordPress.PHP.IniSet.Risky
+		try {
+			$this->log_in( self::USERNAME, self::PASSWORD );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( self::PASSWORD, wp_json_encode( $e->getTrace() ), 'the exception really holds the arguments' );
+			$exception = $e;
+		}
+		\Sentry\captureException( $exception );
+		ini_set( 'zend.exception_ignore_args', '1' ); // phpcs:ignore WordPress.PHP.IniSet.Risky
+
+		$json = $this->event_json( $this->transport->events[0] );
+		$this->assertStringContainsString( 'login failed', $json );
+		$this->assertStringNotContainsString( self::PASSWORD, $json );
+		$this->assertStringNotContainsString( self::USERNAME, $json );
+		$this->assertStringNotContainsString( '"vars"', $json );
+	}
+
+	public function test_function_arguments_are_removed_from_chained_exceptions(): void {
+		$this->start();
+		ini_set( 'zend.exception_ignore_args', '0' ); // phpcs:ignore WordPress.PHP.IniSet.Risky
+		try {
+			$this->log_in_wrapped( array( 'username' => self::USERNAME, 'password' => self::PASSWORD ) );
+		} catch ( \LogicException $e ) {
+			$exception = $e;
+		}
+		\Sentry\captureException( $exception );
+		ini_set( 'zend.exception_ignore_args', '1' ); // phpcs:ignore WordPress.PHP.IniSet.Risky
+
+		$event = $this->transport->events[0];
+		$this->assertCount( 2, $event->getExceptions(), 'the previous exception is in the event' );
+		$json = $this->event_json( $event );
+		$this->assertStringNotContainsString( self::PASSWORD, $json );
+		$this->assertStringNotContainsString( self::USERNAME, $json );
+		$this->assertStringNotContainsString( '"vars"', $json );
+	}
+
+	public function test_frame_variables_are_removed_from_the_event_stacktrace_too(): void {
+		$this->start();
+		$event = Event::createEvent();
+		$event->setStacktrace( new \Sentry\Stacktrace( array( new \Sentry\Frame( 'f', 'a.php', 1, null, null, array( 'password' => self::PASSWORD ) ) ) ) );
+		$this->assertStringNotContainsString( self::PASSWORD, $this->event_json( Plugin::before_send( $event ) ) );
+	}
+
+	public function test_init_turns_argument_collection_off(): void {
+		ini_set( 'zend.exception_ignore_args', '0' ); // phpcs:ignore WordPress.PHP.IniSet.Risky
+		$this->start();
+		$this->assertSame( '1', ini_get( 'zend.exception_ignore_args' ) );
+	}
+
+	public function test_contexts_are_redacted_and_the_referer_loses_its_query(): void {
+		$this->start();
+		$event = Event::createEvent();
+		$event->setContext( 'app', array( 'api_key' => 'ctxkey', 'nested' => array( 'password' => 'ctxpass', 'ok' => 'fine' ) ) );
+		$event->setRequest( array( 'headers' => array( 'Referer' => 'https://example.test/a?token=reftoken&email=r@example.com#frag', 'User-Agent' => 'curl' ) ) );
+
+		$out  = Plugin::before_send( $event );
+		$json = $this->event_json( $out );
+		foreach ( array( 'ctxkey', 'ctxpass', 'reftoken', 'r@example.com', 'frag' ) as $leak ) {
+			$this->assertStringNotContainsString( $leak, $json, $leak );
+		}
+		$this->assertSame( 'fine', $out->getContexts()['app']['nested']['ok'] );
+		$this->assertSame( 'https://example.test/a', $out->getRequest()['headers']['Referer'] );
+		$this->assertSame( 'curl', $out->getRequest()['headers']['User-Agent'] );
 	}
 
 	public function test_user_id_only_when_filter_allows(): void {
