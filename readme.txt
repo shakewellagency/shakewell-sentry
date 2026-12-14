@@ -18,6 +18,7 @@ Starts Sentry's official PHP SDK (`sentry/sentry`) from constants or environment
 * Starts as soon as the plugin file loads, so fatal errors while other plugins load are reported. For errors before regular plugins load, use the optional mu-plugin loader below.
 * Sends no personal data by default: no cookies, Authorization headers, request bodies, function arguments, local variables, user email, name or IP address. Values of keys that look like secrets (password, token, key, secret, auth, session, nonce and similar) are replaced with `[Filtered]`, and query strings are reduced to parameter names.
 * Tags every event with the WordPress version, the PHP version, the plugin version and whether the site is a multisite.
+* Turns PHP's `zend.exception_ignore_args` on while it runs, so stack traces everywhere on the site (not only in Sentry) leave out function arguments.
 * PHP only. It does not add Sentry to the browser.
 * No settings page. Configuration lives in `wp-config.php` or the environment, where secrets belong.
 

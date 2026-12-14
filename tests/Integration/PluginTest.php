@@ -50,8 +50,11 @@ final class PluginTest extends WP_UnitTestCase {
 
 	private FakeTransport $transport;
 
+	private string $ini_before = '';
+
 	public function set_up(): void {
 		parent::set_up();
+		$this->ini_before = (string) ini_get( 'zend.exception_ignore_args' );
 		foreach ( self::VARS as $name ) {
 			putenv( $name );
 		}
@@ -67,6 +70,7 @@ final class PluginTest extends WP_UnitTestCase {
 	}
 
 	public function tear_down(): void {
+		ini_set( 'zend.exception_ignore_args', $this->ini_before ); // phpcs:ignore WordPress.PHP.IniSet.Risky
 		foreach ( self::VARS as $name ) {
 			putenv( $name );
 		}
@@ -210,7 +214,6 @@ final class PluginTest extends WP_UnitTestCase {
 			$exception = $e;
 		}
 		\Sentry\captureException( $exception );
-		ini_set( 'zend.exception_ignore_args', '1' ); // phpcs:ignore WordPress.PHP.IniSet.Risky
 
 		$json = $this->event_json( $this->transport->events[0] );
 		$this->assertStringContainsString( 'login failed', $json );
@@ -228,7 +231,6 @@ final class PluginTest extends WP_UnitTestCase {
 			$exception = $e;
 		}
 		\Sentry\captureException( $exception );
-		ini_set( 'zend.exception_ignore_args', '1' ); // phpcs:ignore WordPress.PHP.IniSet.Risky
 
 		$event = $this->transport->events[0];
 		$this->assertCount( 2, $event->getExceptions(), 'the previous exception is in the event' );
@@ -254,15 +256,15 @@ final class PluginTest extends WP_UnitTestCase {
 	public function test_contexts_are_redacted_and_the_referer_loses_its_query(): void {
 		$this->start();
 		$event = Event::createEvent();
-		$event->setContext( 'app', array( 'api_key' => 'ctxkey', 'nested' => array( 'password' => 'ctxpass', 'ok' => 'fine' ) ) );
-		$event->setRequest( array( 'headers' => array( 'Referer' => 'https://example.test/a?token=reftoken&email=r@example.com#frag', 'User-Agent' => 'curl' ) ) );
+		$event->setContext( 'author', array( 'api_key' => 'ctxkey', 'nested' => array( 'password' => 'ctxpass', 'ok' => 'fine' ) ) );
+		$event->setRequest( array( 'headers' => array( 'Referer' => 'https://example.test/a?token=reftoken&email=r@example.com#frag', 'User-Agent' => 'curl', 'CF-Connecting-IP' => '203.0.113.7' ) ) );
 
 		$out  = Plugin::before_send( $event );
 		$json = $this->event_json( $out );
-		foreach ( array( 'ctxkey', 'ctxpass', 'reftoken', 'r@example.com', 'frag' ) as $leak ) {
+		foreach ( array( 'ctxkey', 'ctxpass', 'reftoken', 'r@example.com', 'frag', '203.0.113.7' ) as $leak ) {
 			$this->assertStringNotContainsString( $leak, $json, $leak );
 		}
-		$this->assertSame( 'fine', $out->getContexts()['app']['nested']['ok'] );
+		$this->assertSame( 'fine', $out->getContexts()['author']['nested']['ok'] );
 		$this->assertSame( 'https://example.test/a', $out->getRequest()['headers']['Referer'] );
 		$this->assertSame( 'curl', $out->getRequest()['headers']['User-Agent'] );
 	}

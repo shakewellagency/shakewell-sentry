@@ -36,9 +36,9 @@ final class Plugin {
 	/**
 	 * Keys whose values are replaced with [Filtered] wherever they appear in an event.
 	 */
-	private const SECRET_KEY = '/pass|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth|credential|cookie|session|nonce|signature|bearer|csrf|otp/i';
+	private const SECRET_KEY = '/pass|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth|credential|cookie|session|nonce|signature|bearer|csrf|otp|e-?mail|phone|user(name|_login)/i';
 
-	private const SECRET_HEADERS = array( 'cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'x-api-key', 'x-auth-token', 'x-wp-nonce', 'x-csrf-token' );
+	private const SECRET_HEADERS = array( 'cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'x-api-key', 'x-auth-token', 'x-wp-nonce', 'x-csrf-token', 'x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'x-client-ip', 'x-cluster-client-ip', 'fastly-client-ip', 'forwarded' );
 
 	/**
 	 * Returns one setting: constants first (Shakewell names, then wp-sentry names), then environment variables in the same order.
@@ -87,6 +87,7 @@ final class Plugin {
 			'environment'           => self::setting( 'environment' ),
 			'release'               => self::setting( 'release' ),
 			'send_default_pii'      => false,
+			'enable_metrics'        => false,
 			'max_request_body_size' => 'none',
 			'before_send'           => array( self::class, 'before_send' ),
 		);
@@ -168,8 +169,9 @@ final class Plugin {
 		}
 		$event->setRequest( self::redact( $request ) );
 		$event->setExtra( self::redact( $event->getExtra() ) );
-		foreach ( self::redact( $event->getContexts() ) as $name => $data ) {
-			$event->setContext( (string) $name, $data );
+		foreach ( $event->getContexts() as $name => $data ) {
+			// Redact the content, not the context's own name: setContext() needs an array.
+			$event->setContext( (string) $name, self::redact( $data ) );
 		}
 		// Function arguments and local variables never leave the site, whatever zend.exception_ignore_args says.
 		$stacktraces = array( $event->getStacktrace() );
